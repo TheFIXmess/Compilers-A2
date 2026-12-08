@@ -2,4 +2,4 @@
 source: rwetac/tests/file_tests.rs
 expression: out
 ---
-Failure: Unexpected Token Var("b")! Message: Expected Semicolon
+Failure: Unexpected token Var("b"). Expected Semicolon

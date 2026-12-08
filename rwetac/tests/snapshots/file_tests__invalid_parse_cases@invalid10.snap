@@ -2,4 +2,4 @@
 source: rwetac/tests/file_tests.rs
 expression: out
 ---
-Failure: Unexpected Token Equal! Message: Expected Semicolon
+Failure: Unexpected token Equal. Expected Semicolon

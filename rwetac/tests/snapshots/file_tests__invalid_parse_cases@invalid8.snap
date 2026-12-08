@@ -2,4 +2,4 @@
 source: rwetac/tests/file_tests.rs
 expression: out
 ---
-Failure: Unexpected Token Var("world")! Message: Expected Semicolon
+Failure: Unexpected token Var("world"). Expected Semicolon

@@ -1,16 +1,31 @@
 use std::{fs, path::Path};
 
-use rwetac::{lexer, parser, resolver, typecheck};
+use rwetac::{diagnostic::Diagnostic, lexer, parser, resolver, typecheck};
+
+/// Formats a failure line for a snapshot, including the `help:` note when the
+/// diagnostic carries one.
+///
+/// The primary message identifies *which* error fired. The suggestion is where
+/// the parser puts the recoverable-ASI hint, and the snapshot is what proves
+/// the hint was attached. Without this helper the assertion only sees
+/// `d.message`, and the hint is invisible.
+fn failure_line(d: &Diagnostic) -> String {
+    let mut out = format!("Failure: {}", d.message);
+    if let Some(help) = &d.suggestion {
+        out.push_str(&format!("\nhelp: {}", help));
+    }
+    out
+}
 
 fn run_invalid_case(src: &str) -> String {
     let lexer = lexer::Lexer::new(src);
     let mut parser = parser::Parser::new(lexer);
     match parser.parse_program() {
         Ok(_) => match parser.errors().first() {
-            Some(d) => format!("Failure: {}", d.message),
+            Some(d) => failure_line(d),
             None => panic!("Parsing succeeded unexpectedly"),
         },
-        Err(e) => format!("Failure: {}", e.message),
+        Err(e) => failure_line(&e),
     }
 }
 
@@ -26,10 +41,7 @@ fn run_invalid_case_type(src: &str) -> String {
     }
     match tchecker.typecheck(&ast) {
         Ok(_) => panic!("Typechecking succeeded unexpectedly"),
-        Err(diags) => {
-            let msg = &diags[0].message;
-            format!("Failure: {}", msg)
-        }
+        Err(diags) => failure_line(&diags[0]),
     }
 }
 

@@ -2,4 +2,4 @@
 source: rwetac/tests/file_tests.rs
 expression: out
 ---
-Failure: Unexpected Token Colon! Message: Expected RParen
+Failure: Unexpected token Colon. Expected RParen
