@@ -291,6 +291,14 @@ impl<'a> Parser<'a> {
 
     /// Similar to [`Self::expect`] just specialized for identifiers.
     fn expect_id(&mut self) -> PResult<(String, Span)> {
+        //check if there are no more tokens before consuming
+        if *self.peek() == Token::Eof {
+            return Err(Diagnostic::error(
+                "Expected identifier",
+                self.peek_span(),
+            ));
+        }
+
         let (tok, span) = self.consume();
         match tok {
             Token::Var(id) => Ok((id, span)),
@@ -454,6 +462,14 @@ impl<'a> Parser<'a> {
 
     // Only primary types (Used for array declarations)
     fn parse_prim_type(&mut self) -> PResult<(Type, Span)> {
+        //check if there are no more tokens before consuming
+        if *self.peek() == Token::Eof {
+            return Err(Diagnostic::error(
+                "Expected type",
+                self.peek_span(),
+            ));
+        }
+
         // base type like int
         let (t, span) = self.consume();
         let ty = match t {
@@ -605,9 +621,16 @@ impl<'a> Parser<'a> {
                             // Need to parse equal and rhs
                             self.expect(Token::Equal)?;
                             // Relies on Semicolon
-                            let rhs = self.parse_sep_list_comma(Token::Semicolon, |p| {
+                            let mut rhs = self.parse_sep_list_comma(Token::Semicolon, |p| {
                                 p.parse_expression(0)
                             })?;
+
+                            //an assignment must have at least one expression on the right side
+                            if rhs.is_empty() {
+                                //generate an error expression without consuming the semicolon
+                                rhs.push(self.parse_primary()?);
+                            }
+
                             self.expect(Token::Semicolon)?;
                             let span_start = lvals.first().unwrap().span();
                             let span_last = rhs.last().unwrap().span.clone();
