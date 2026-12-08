@@ -306,6 +306,9 @@ impl<'a> Parser<'a> {
     // skip(self))]
     pub fn parse(&mut self) -> PResult<Program> {
         self.parse_program()
+        //let result = self.parse_program();
+        //println!("{:#?}", self.errors);
+        //result
     }
 
     pub fn parse_program(&mut self) -> PResult<Program> {
@@ -975,6 +978,29 @@ impl<'a> Parser<'a> {
     /// Parses a primary (atomic) expression: literals, identifiers, parenthesized
     /// expressions, array literals (`{1, 2, 3}`), and string literals.
     fn parse_primary(&mut self) -> PResult<Expression> {
+
+        //check if the expression is missing before consuming the token
+        if matches!(
+            self.peek(),
+            Token::Semicolon | Token::RParen | Token::RBrack
+            | Token::RBrace | Token::Comma | Token::Eof
+        ) {
+            let span = self.peek_span();
+            let missing_span = span.start..span.start;
+
+            //save the error
+            self.errors.push(Diagnostic::error(
+                "Missing expression",
+                missing_span.clone(),
+            ));
+
+            //return an error expression without consuming the token
+            return Ok(Expression {
+                kind: ExpressionKind::Error,
+                span: missing_span,
+            });
+        }
+
         let (tok, span_tok) = self.consume();
         let (kind, span) = match tok {
             Token::Int(num) => (ExpressionKind::Int(num), span_tok),
@@ -992,10 +1018,15 @@ impl<'a> Parser<'a> {
             }
             Token::StringLiteral(lit) => (self.parse_string_literal(&lit), span_tok),
             tok => {
-                return Err(Diagnostic::error(
-                    &format!("Primary Expression not possible! {:?}", tok),
-                    span_tok,
+                //save the error caused by the invalid token
+                let error_msg = format!("Invalid token in expression {:?}", tok);
+                self.errors.push(Diagnostic::error(
+                    &error_msg,
+                    span_tok.clone(),
                 ));
+
+                //replace the invalid token with an error expression
+                (ExpressionKind::Error, span_tok)
             }
         };
         Ok(Expression { kind, span })
