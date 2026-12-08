@@ -175,6 +175,60 @@ impl<'a> Parser<'a> {
         }
     }
 
+    ///To get to a "stable" point (;)
+    fn synchronize_block(&mut self) {
+        loop {
+            match self.peek() {
+                //}, if, while, return and end of file are valid checkpoints that dont get consumed
+                Token::RBrace | Token::If | Token::While
+                | Token::Return | Token::Eof => {
+                    return;
+                }
+
+                //the ; is the end of the broken statement
+                Token::Semicolon => {
+                    self.consume();
+                    return;
+                }
+
+                //consume the tokens until we find a synchronization point
+                _ => {
+                    self.consume();
+                }
+            }
+        }
+    }
+
+    fn synchronize_program(&mut self) {
+        loop {
+            match self.peek().clone() {
+                //record and end of file are valid synchronization points
+                Token::Record | Token::Eof => {
+                    return;
+                }
+
+                //check if the variable is the start of a new declaration
+                Token::Var(_) => {
+                    if matches!(self.peek_n(1), Token::LParen | Token::Colon) {
+                        return;
+                    }
+                    self.consume();
+                }
+
+                //the ; is the end of the broken declaration
+                Token::Semicolon => {
+                    self.consume();
+                    return;
+                }
+
+                //consume the tokens until we find a synchronization point
+                _ => {
+                    self.consume();
+                }
+            }
+        }
+    }
+
     /// Consumes the next token of the iterator and compares it with `kind`.
     ///
     /// If the token matches the `kind` return its [`Span`].
@@ -256,11 +310,32 @@ impl<'a> Parser<'a> {
 
     pub fn parse_program(&mut self) -> PResult<Program> {
         let mut decls = Vec::new();
+
         while !self.is_eof() {
-            let decl = self.parse_declaration()?;
-            decls.push(decl);
-            // Semcolons automatically added by Lexer
-            self.expect(Token::Semicolon)?;
+            match self.parse_declaration() {
+                Ok(decl) => {
+                    decls.push(decl);
+
+                    //check if the declaration ends with a semicolon
+                    if let Err(error) = self.expect(Token::Semicolon) {
+                        self.errors.push(error);
+                        self.synchronize_program();
+                    }
+                }
+
+                Err(error) => {
+                    //save the error instead of returning it
+                    self.errors.push(error);
+
+                    //skip the broken part of the declaration
+                    self.synchronize_program();
+                }
+            }
+
+            //stop if there are no more valid tokens
+            if *self.peek() == Token::Eof {
+                break;
+            }
         }
 
         Ok(Program { decls })
@@ -409,8 +484,23 @@ impl<'a> Parser<'a> {
     fn parse_block(&mut self) -> PResult<Vec<Statement>> {
         let mut stmts = Vec::new();
         while *self.peek() != Token::RBrace && !self.is_eof() {
-            let stmt = self.parse_statement()?;
-            stmts.push(stmt);
+            match self.parse_statement() {
+                Ok(stmt) => {
+                    stmts.push(stmt);
+                }
+                Err(error) => {
+                    //save the error instead of returning it
+                    self.errors.push(error);
+
+                    //skip the broken statement
+                    self.synchronize_block();
+
+                    //stop if there are no more tokens
+                    if *self.peek() == Token::Eof {
+                        break;
+                    }
+                }
+            }
         }
         Ok(stmts)
     }
