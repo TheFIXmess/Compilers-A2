@@ -21,6 +21,7 @@ use logos::Span;
 use peekmore::PeekMore;
 use peekmore::PeekMoreIterator;
 use tracing::{debug, info, instrument, warn};
+use crate::diagnostic::Diagnostic;
 
 /// An error produced during parsing.
 #[derive(Debug)]
@@ -59,7 +60,7 @@ impl fmt::Display for ParserError {
 impl std::error::Error for ParserError {}
 
 /// Convenience alias for parser results.
-type PResult<T> = Result<T, ParserError>;
+type PResult<T> = Result<T, Diagnostic>;
 
 /// The lexer turns newlines into semicolons, so a [`Token::Semicolon`] found
 /// where something else was expected nearly always means a line was broken in
@@ -90,6 +91,7 @@ fn asi_hint(found: &Token) -> &'static str {
 pub struct Parser<'a> {
     lexer: PeekMoreIterator<Lexer<'a>>,
     input_length: usize,
+    errors: Vec<Diagnostic>,
 }
 
 impl<'a> Parser<'a> {
@@ -99,6 +101,7 @@ impl<'a> Parser<'a> {
         Parser {
             lexer: lexer.peekmore(),
             input_length: len,
+            errors: Vec::new(),
         }
     }
 
@@ -153,6 +156,79 @@ impl<'a> Parser<'a> {
         }
     }
 
+    ///Decides if it makes sense to add the missing token based on
+    /// the espected token and the one found
+    fn can_insert(expected: &Token, found: &Token) -> bool {
+        match (expected, found) {
+            (Token::RParen, Token::Semicolon | Token::LBrace) => true,
+
+            (Token::RBrack, Token::Semicolon | Token::Equal) => true,
+
+            (Token::Semicolon, Token::RBrace | Token::Return
+            | Token::If | Token::While) => true,
+
+            (Token::RBrace, Token::Eof) => true,
+
+            (Token::Colon, Token::TInt | Token::TBool) => true,
+
+            _ => false,
+        }
+    }
+
+    ///To get to a "stable" point (;)
+    fn synchronize_block(&mut self) {
+        loop {
+            match self.peek() {
+                //}, if, while, return and end of file are valid checkpoints that dont get consumed
+                Token::RBrace | Token::If | Token::While
+                | Token::Return | Token::Eof => {
+                    return;
+                }
+
+                //the ; is the end of the broken statement
+                Token::Semicolon => {
+                    self.consume();
+                    return;
+                }
+
+                //consume the tokens until we find a synchronization point
+                _ => {
+                    self.consume();
+                }
+            }
+        }
+    }
+
+    fn synchronize_program(&mut self) {
+        loop {
+            match self.peek().clone() {
+                //record and end of file are valid synchronization points
+                Token::Record | Token::Eof => {
+                    return;
+                }
+
+                //check if the variable is the start of a new declaration
+                Token::Var(_) => {
+                    if matches!(self.peek_n(1), Token::LParen | Token::Colon) {
+                        return;
+                    }
+                    self.consume();
+                }
+
+                //the ; is the end of the broken declaration
+                Token::Semicolon => {
+                    self.consume();
+                    return;
+                }
+
+                //consume the tokens until we find a synchronization point
+                _ => {
+                    self.consume();
+                }
+            }
+        }
+    }
+
     /// Consumes the next token of the iterator and compares it with `kind`.
     ///
     /// If the token matches the `kind` return its [`Span`].
@@ -161,31 +237,74 @@ impl<'a> Parser<'a> {
     ///
     /// Returns [`ParserError::UnexpectedToken`] upon failure.
     fn expect(&mut self, kind: Token) -> PResult<Span> {
-        let (tok, span) = match self.lexer.next() {
-            Some(s_tok) => s_tok.unwrap(),
-            None => (
-                Token::Eof,
-                Span {
-                    start: self.input_length,
-                    end: self.input_length,
-                },
-            ),
-        };
+        //so we dont sonsume the toekn at the start of the function
+        let tok = self.peek().clone();
+        let span = self.peek_span();
+
         if kind == tok {
+            //the token gets consumed here
+            if tok != Token::Eof { //to avoid panic!() in consume()
+                self.consume();
+            }
             return Ok(span);
         }
-        let error_msg = format!("Expected {:?}{}", kind, asi_hint(&tok));
-        Err(ParserError::UnexpectedToken(error_msg, tok, span))
+
+        //check if the next token is the one we expected and if the current token can be removed
+        if tok != Token::Eof
+            && kind != Token::Eof
+            && self.peek_n(1) == kind
+            && !matches!(&tok,
+            Token::Semicolon | Token::RBrace | Token::LBrace
+            | Token::RParen | Token::RBrack
+            | Token::If | Token::While | Token::Return
+            | Token::Else | Token::Record)
+        {
+            let error_msg = format!("Unexpected token {:?}", tok);
+            self.errors.push(Diagnostic::error(&error_msg, span));
+
+            //consume the wrong token
+            self.consume();
+
+            //consume the right token and get his span
+            let (_, correct_span) = self.consume();
+
+            return Ok(correct_span);
+        }
+
+        //check if the expected token can be added
+        if Self::can_insert(&kind, &tok) {
+            let error_msg = format!("Missing {:?}", kind);
+
+            //the missing token doesnt exist so his span has length 0
+            let missing_span = span.start..span.start;
+
+            self.errors.push(Diagnostic::error(&error_msg, missing_span.clone()));
+
+            //return the span without consuming the current token
+            return Ok(missing_span);
+        }
+
+        //if we couldnt recover from the error return it
+        let error_msg = format!("Unexpected token {:?}. Expected {:?}", tok, kind);
+        Err(Diagnostic::error(&error_msg, span))
     }
 
     /// Similar to [`Self::expect`] just specialized for identifiers.
     fn expect_id(&mut self) -> PResult<(String, Span)> {
+        //check if there are no more tokens before consuming
+        if *self.peek() == Token::Eof {
+            return Err(Diagnostic::error(
+                "Expected identifier",
+                self.peek_span(),
+            ));
+        }
+
         let (tok, span) = self.consume();
         match tok {
             Token::Var(id) => Ok((id, span)),
             _ => {
-                let error_msg = "Expected Identifer".to_string();
-                Err(ParserError::UnexpectedToken(error_msg, tok, span))
+                let error_msg = format!("Expected Identifer {:?}{}", tok, asi_hint(&tok));
+                Err(Diagnostic::error(&error_msg, span))
             }
         }
     }
@@ -195,15 +314,39 @@ impl<'a> Parser<'a> {
     // skip(self))]
     pub fn parse(&mut self) -> PResult<Program> {
         self.parse_program()
+        //let result = self.parse_program();
+        //println!("{:#?}", self.errors);
+        //result
     }
 
     pub fn parse_program(&mut self) -> PResult<Program> {
         let mut decls = Vec::new();
+
         while !self.is_eof() {
-            let decl = self.parse_declaration()?;
-            decls.push(decl);
-            // Semcolons automatically added by Lexer
-            self.expect(Token::Semicolon)?;
+            match self.parse_declaration() {
+                Ok(decl) => {
+                    decls.push(decl);
+
+                    //check if the declaration ends with a semicolon
+                    if let Err(error) = self.expect(Token::Semicolon) {
+                        self.errors.push(error);
+                        self.synchronize_program();
+                    }
+                }
+
+                Err(error) => {
+                    //save the error instead of returning it
+                    self.errors.push(error);
+
+                    //skip the broken part of the declaration
+                    self.synchronize_program();
+                }
+            }
+
+            //stop if there are no more valid tokens
+            if *self.peek() == Token::Eof {
+                break;
+            }
         }
 
         Ok(Program { decls })
@@ -219,9 +362,8 @@ impl<'a> Parser<'a> {
                 Ok(decl)
             }
             Token::Record => Ok(Declaration::RecordDecl(self.parse_record()?)),
-            _ => Err(ParserError::UnexpectedToken(
-                "Not a valid Declaration".to_string(),
-                self.peek().clone(),
+            _ => Err(Diagnostic::error(
+                &format!("Unexpected token {:?}. Not a valid declaration", self.peek()),
                 self.peek_span(),
             )),
         }
@@ -320,6 +462,14 @@ impl<'a> Parser<'a> {
 
     // Only primary types (Used for array declarations)
     fn parse_prim_type(&mut self) -> PResult<(Type, Span)> {
+        //check if there are no more tokens before consuming
+        if *self.peek() == Token::Eof {
+            return Err(Diagnostic::error(
+                "Expected type",
+                self.peek_span(),
+            ));
+        }
+
         // base type like int
         let (t, span) = self.consume();
         let ty = match t {
@@ -327,9 +477,8 @@ impl<'a> Parser<'a> {
             Token::TBool => Type::Bool,
             Token::Var(name) => Type::Record(name),
             _ => {
-                return Err(ParserError::UnexpectedToken(
-                    "Should be type".to_string(),
-                    t,
+                return Err(Diagnostic::error(
+                    &format!("Should be type {:?}", t),
                     span,
                 ));
             }
@@ -354,8 +503,23 @@ impl<'a> Parser<'a> {
     fn parse_block(&mut self) -> PResult<Vec<Statement>> {
         let mut stmts = Vec::new();
         while *self.peek() != Token::RBrace && !self.is_eof() {
-            let stmt = self.parse_statement()?;
-            stmts.push(stmt);
+            match self.parse_statement() {
+                Ok(stmt) => {
+                    stmts.push(stmt);
+                }
+                Err(error) => {
+                    //save the error instead of returning it
+                    self.errors.push(error);
+
+                    //skip the broken statement
+                    self.synchronize_block();
+
+                    //stop if there are no more tokens
+                    if *self.peek() == Token::Eof {
+                        break;
+                    }
+                }
+            }
         }
         Ok(stmts)
     }
@@ -457,9 +621,16 @@ impl<'a> Parser<'a> {
                             // Need to parse equal and rhs
                             self.expect(Token::Equal)?;
                             // Relies on Semicolon
-                            let rhs = self.parse_sep_list_comma(Token::Semicolon, |p| {
+                            let mut rhs = self.parse_sep_list_comma(Token::Semicolon, |p| {
                                 p.parse_expression(0)
                             })?;
+
+                            //an assignment must have at least one expression on the right side
+                            if rhs.is_empty() {
+                                //generate an error expression without consuming the semicolon
+                                rhs.push(self.parse_primary()?);
+                            }
+
                             self.expect(Token::Semicolon)?;
                             let span_start = lvals.first().unwrap().span();
                             let span_last = rhs.last().unwrap().span.clone();
@@ -496,14 +667,13 @@ impl<'a> Parser<'a> {
                 let continues_expr = self.peek_binop().is_some()
                     || matches!(tok, Token::Dot | Token::LParen | Token::LBrack);
                 let msg = if continues_expr {
-                    "A statement cannot start with this token. The line break above ended the \
+                    &format!("A statement cannot start with this token {:?}. The line break above ended the \
                      previous statement. To continue that expression instead, move this token \
-                     to the end of the previous line"
-                        .to_string()
+                     to the end of the previous line", tok)
                 } else {
-                    "Unexpected Token".to_string()
+                    &format!("Unexpected Token {:?}", tok)
                 };
-                Err(ParserError::UnexpectedToken(msg, tok, self.peek_span()))
+                Err(Diagnostic::error(msg, self.peek_span()))
             }
         }
     }
@@ -729,9 +899,8 @@ impl<'a> Parser<'a> {
                             span: expr.span.merge(&span_end),
                         }
                     } else {
-                        return Err(ParserError::InvalidExpression(
-                            "Identifer Expected before Function Call".to_string(),
-                            expr.kind,
+                        return Err(Diagnostic::error(
+                            &format!("Identifer Expected before Function Call {:?}", expr.kind),
                             expr.span,
                         ));
                     }
@@ -832,6 +1001,29 @@ impl<'a> Parser<'a> {
     /// Parses a primary (atomic) expression: literals, identifiers, parenthesized
     /// expressions, array literals (`{1, 2, 3}`), and string literals.
     fn parse_primary(&mut self) -> PResult<Expression> {
+
+        //check if the expression is missing before consuming the token
+        if matches!(
+            self.peek(),
+            Token::Semicolon | Token::RParen | Token::RBrack
+            | Token::RBrace | Token::Comma | Token::Eof
+        ) {
+            let span = self.peek_span();
+            let missing_span = span.start..span.start;
+
+            //save the error
+            self.errors.push(Diagnostic::error(
+                "Missing expression",
+                missing_span.clone(),
+            ));
+
+            //return an error expression without consuming the token
+            return Ok(Expression {
+                kind: ExpressionKind::Error,
+                span: missing_span,
+            });
+        }
+
         let (tok, span_tok) = self.consume();
         let (kind, span) = match tok {
             Token::Int(num) => (ExpressionKind::Int(num), span_tok),
@@ -849,11 +1041,15 @@ impl<'a> Parser<'a> {
             }
             Token::StringLiteral(lit) => (self.parse_string_literal(&lit), span_tok),
             tok => {
-                return Err(ParserError::UnexpectedToken(
-                    "Primary Expression not possible!".to_string(),
-                    tok,
-                    span_tok,
+                //save the error caused by the invalid token
+                let error_msg = format!("Invalid token in expression {:?}", tok);
+                self.errors.push(Diagnostic::error(
+                    &error_msg,
+                    span_tok.clone(),
                 ));
+
+                //replace the invalid token with an error expression
+                (ExpressionKind::Error, span_tok)
             }
         };
         Ok(Expression { kind, span })
