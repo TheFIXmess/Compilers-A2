@@ -20,11 +20,12 @@ use crate::opt::optimizer;
 use crate::parser;
 use crate::resolver::Resolver;
 use crate::setting::{FactsRequest, Pipeline, Stage};
-use crate::source_map::SourceMap;
 use crate::typecheck::Typechecker;
 use crate::wtac;
 use crate::wtac::wtac_gen::WtacGen;
 use anyhow::Context;
+use crate::diagnostic::Diagnostic;
+use std::io::IsTerminal;
 
 /// Compiles a single `.eta` source file.
 ///
@@ -83,13 +84,15 @@ pub fn compile(
     //         Err(e) => println!("Error: {:?}", e),
     //     }
     // }
-    let source_map = SourceMap::new(input.clone());
+    let color = std::io::stderr().is_terminal();
     let mut ast = {
         let _parse_span = span!(Level::INFO, "Parsing").entered();
         let mut parser = parser::Parser::new(lexer);
         parser.parse().map_err(|e| {
-            let (line, col) = source_map.get_span_location(e.span());
-            anyhow::anyhow!("Parsing failed at {}:{}. {}", line, col, e)
+            let d = Diagnostic::error(&e.to_string(), e.span().clone());
+            eprint!("{}", d.render(&input, &file_name_ext, color));
+            
+            anyhow::anyhow!("Parsing failed")
         })?
     };
     if stage == Stage::Parse {
@@ -104,9 +107,10 @@ pub fn compile(
         let _resolve_span = span!(Level::INFO, "Resolving").entered();
         let mut resolver = Resolver::new();
         resolver.resolve(&mut ast).map_err(|e| {
-            let (line, col) = source_map.get_span_location(&e.span);
-
-            anyhow::anyhow!("Resolving failed at {}:{}. {}", line, col, e.msg)
+            let d = Diagnostic::error(&e.msg, e.span.clone());
+            eprint!("{}", d.render(&input, &file_name_ext, color));
+            
+            anyhow::anyhow!("Resolving failed")
         })?;
     }
     crate::log_separator!("Typechecking");
@@ -116,14 +120,14 @@ pub fn compile(
 
     let mut typechecker = Typechecker::new();
     typechecker.typecheck(&ast).map_err(|e| {
-        let msg = match e {
+        match e {
             crate::typecheck::TypeError::MismatchedTypes { msg, span, .. }
             | crate::typecheck::TypeError::Generic { msg, span } => {
-                let (line, col) = source_map.get_span_location(&span);
-                format!("Type Error at {}:{}.  {}", line, col, msg)
+                let d = Diagnostic::error(&msg, span);
+                eprint!("{}", d.render(&input, &file_name_ext, color));
             }
-        };
-        anyhow::anyhow!("Typechecking failed: {}", msg)
+        }
+        anyhow::anyhow!("Typechecking failed")
     })?;
 
     drop(_tcheck_span);
