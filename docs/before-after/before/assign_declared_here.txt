@@ -1,0 +1,1 @@
+Error: Typechecking failed: Type Error at 4:5.  Types of LHS and RHS are mismatched. LHS: [Bool] RHS: [Int]

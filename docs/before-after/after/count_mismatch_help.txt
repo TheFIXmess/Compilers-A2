@@ -1,0 +1,8 @@
+error: Amount of Lvalues and rhs value mismatch. Lvals: [E(Expression { kind: Var("x.0"), span: 43..44 }), E(Expression { kind: Var("y.1"), span: 46..47 })], RVals: [Expression { kind: Int(1), span: 50..51 }, Expression { kind: Int(2), span: 53..54 }, Expression { kind: Int(3), span: 56..57 }]
+ --> count_mismatch_help.eta:4:5
+  |
+4 |     x, y = 1, 2, 3
+  |     ^^^^^^^^^^^^^^
+  = help: the left side has 2 targets but the right side has 3 values
+error: could not compile `count_mismatch_help.eta` due to 1 previous errors
+Error: Typechecking failed

@@ -1,0 +1,2 @@
+Error: Typechecking failed: Type Error at 6:5.  Some arguments do not have the the correct type.
+ Function f
