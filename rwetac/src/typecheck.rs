@@ -18,6 +18,7 @@ use tracing::{debug, instrument};
 
 use crate::{
     ast::*,
+    diagnostic::Diagnostic,
     symbols::{Attr, Entry, MemberEntry, RecordEntry, SymbolTable},
     types::{self, Type},
 };
@@ -79,6 +80,20 @@ impl std::fmt::Display for TypeError {
     }
 }
 
+impl TypeError {
+    /// Converts this type error into a [`Diagnostic`] for rendering.
+    ///
+    /// This is the single place where a type error becomes a user-facing
+    /// diagnostic. The collector in [`Typechecker::typecheck`] calls it once
+    /// per error, so every reported error has the same shape by construction.
+    pub fn to_diagnostic(&self) -> Diagnostic {
+        match self {
+            TypeError::MismatchedTypes { msg, span, .. } => Diagnostic::error(msg, span.clone()),
+            TypeError::Generic { msg, span } => Diagnostic::error(msg, span.clone()),
+        }
+    }
+}
+
 impl std::error::Error for TypeError {}
 
 type TypeResult = Result<(), TypeError>;
@@ -118,13 +133,19 @@ impl Typechecker {
     /// Entry point: typechecks an entire program.
     ///
     /// First registers all top-level names, then checks each declaration body.
-    pub fn typecheck(&mut self, prog: &Program) -> TypeResult {
+    ///
+    /// On failure, returns **all** errors the checker found. IMPORTANT: For now it still
+    /// stops at the first error and wraps it in a one-element list; LATER: It will
+    /// fill the list with every independent error without changing this shape.
+    pub fn typecheck(&mut self, prog: &Program) -> Result<(), Vec<Diagnostic>> {
         for decl in &prog.decls {
-            self.add_top_level(decl)?;
+            self.add_top_level(decl)
+                .map_err(|e| vec![e.to_diagnostic()])?;
         }
         debug!(sym_tab = %self.symtab, "Top-Level SymbolTable");
         for decl in &prog.decls {
-            self.typecheck_declarations(decl)?
+            self.typecheck_declarations(decl)
+                .map_err(|e| vec![e.to_diagnostic()])?
         }
         debug!(sym_tab = %self.symtab, "Final SymbolTable");
         Ok(())
@@ -736,6 +757,7 @@ impl Typechecker {
     //#[instrument(skip(self), level = "debug")]
     pub fn typecheck_expression(&mut self, expr: &Expression) -> Result<Type, TypeError> {
         let e = match &expr.kind {
+            ExpressionKind::Error => Type::Unknown,
             ExpressionKind::Var(name) => self.symtab.get(name).t.clone(),
             ExpressionKind::Int(_) => Type::Int,
             ExpressionKind::Bool(_) => Type::Bool,
