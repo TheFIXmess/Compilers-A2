@@ -187,7 +187,10 @@ impl Typechecker {
                     .transpose()?
                 {
                     Some(t) => {
-                        if t != *var_type {
+                        if t != *var_type
+                            && !Self::already_reported(&t)
+                            && !Self::already_reported(var_type)
+                        {
                             return Err(TypeError::MismatchedTypes {
                                 msg: "Type of global and its initializer mismatch".to_string(),
                                 expected: var_type.clone(),
@@ -396,6 +399,23 @@ impl Typechecker {
         }
     }
 
+    /// Returns `true` if `t` is [`Type::Unknown`] because an error was
+    /// already reported for the expression it came from.
+    ///
+    /// `Unknown` has two meanings in this checker: the professor's wildcard
+    /// (`_` in an l-value, `{}` for an empty array literal), and "an error
+    /// was already reported for this expression". This helper is for the
+    /// second meaning: when a check fails only because one side is `Unknown`
+    /// from an earlier error, reporting another error here would be a
+    /// follow-up, not a new diagnostic.
+    ///
+    /// The two meanings never meet: `{}` gives `Array { Unknown }`, not a bare
+    /// `Unknown`, and `_` only appears on the left of an assignment, so a bare
+    /// `Unknown` in an expression can only come from an error.
+    fn already_reported(t: &Type) -> bool {
+        matches!(t, Type::Unknown)
+    }
+
     /// Unifies two types, preferring the more specific one.
     ///
     /// When one side is [`Type::Unknown`] (e.g. from an empty array literal `{}`),
@@ -468,7 +488,7 @@ impl Typechecker {
                 else_br,
             } => {
                 let e_t = self.typecheck_expression(guard)?;
-                if e_t != Type::Bool {
+                if e_t != Type::Bool && !Self::already_reported(&e_t) {
                     return Err(TypeError::MismatchedTypes {
                         msg: format!("Guard of If has to have Type bool. Found {}", e_t),
                         expected: Type::Bool,
@@ -489,7 +509,7 @@ impl Typechecker {
             }
             StatementKind::While { guard, body } => {
                 let e_t = self.typecheck_expression(guard)?;
-                if e_t != Type::Bool {
+                if e_t != Type::Bool && !Self::already_reported(&e_t) {
                     return Err(TypeError::MismatchedTypes {
                         msg: format!("Guard of While has to have Type bool. Found {}", e_t),
                         expected: Type::Bool,
@@ -543,7 +563,10 @@ impl Typechecker {
                         expected: ret_t.clone(),
                         span: span.clone(),
                     })
-                } else if elems1 != *ret_elems {
+                } else if elems1 != *ret_elems
+                    && !elems1.iter().any(Self::already_reported)
+                    && !ret_elems.iter().any(Self::already_reported)
+                {
                     Err(TypeError::Generic {
                         msg: format!(
                             "One Return type does not match with the return statement. Found {:?}. Expected {:?}",
@@ -585,7 +608,10 @@ impl Typechecker {
                 } else {
                     e_ty.clone()
                 };
-                if e_ty_unfold != vd.var_type {
+                if e_ty_unfold != vd.var_type
+                    && !Self::already_reported(&e_ty_unfold)
+                    && !Self::already_reported(&vd.var_type)
+                {
                     return Err(TypeError::MismatchedTypes {
                         msg: format!("Initializer has wrong type. Found {}", e_ty.clone()),
                         expected: vd.var_type.clone(),
@@ -696,7 +722,10 @@ impl Typechecker {
             .flatten()
             .map(|e| self.typecheck_expression(e))
             .collect::<Result<_, _>>()?;
-        if !dims_e.iter().all(|e_t| *e_t == Type::Int) {
+        if !dims_e
+            .iter()
+            .all(|e_t| *e_t == Type::Int || Self::already_reported(e_t))
+        {
             return Err(TypeError::Generic {
                 msg: format!("Non-Int value used as Index into Array!, Array {}", vd.name),
                 span: vd.span.clone(),
@@ -718,6 +747,7 @@ impl Typechecker {
                     t if t == vd.var_type => (),
                     // Happens when array is returned by function call
                     Type::Tuple { elems } if elems[0] == vd.var_type => (),
+                    t if Self::already_reported(&t) => (),
                     t => {
                         return Err(TypeError::MismatchedTypes {
                             msg: format!("Initializer has wrong type for the array. Found {}", t),
@@ -788,7 +818,7 @@ impl Typechecker {
             }
             ExpressionKind::Unary(UnaryOp::Neg, e) => {
                 let e_ty = self.typecheck_expression(e)?;
-                if e_ty != Type::Int {
+                if e_ty != Type::Int && !Self::already_reported(&e_ty) {
                     return Err(TypeError::MismatchedTypes {
                         msg: format!("Expression has wrong type in Unary. Found {}", e_ty),
                         expected: Type::Int,
@@ -799,7 +829,7 @@ impl Typechecker {
             }
             ExpressionKind::Unary(UnaryOp::Not, e) => {
                 let e_ty = self.typecheck_expression(e)?;
-                if e_ty != Type::Bool {
+                if e_ty != Type::Bool && !Self::already_reported(&e_ty) {
                     return Err(TypeError::MismatchedTypes {
                         msg: format!("Expression has wrong type in Unary. Found {}", e_ty),
                         expected: Type::Bool,
@@ -816,6 +846,9 @@ impl Typechecker {
                 let arr_t = self.typecheck_expression(e1)?;
                 let idx_t = self.typecheck_expression(e2)?;
                 match (&arr_t, &idx_t) {
+                    _ if Self::already_reported(&arr_t) || Self::already_reported(&idx_t) => {
+                        Type::Unknown
+                    }
                     (Type::Array { elem_type }, Type::Int) => *elem_type.clone(),
                     (_, Type::Int) => {
                         return Err(TypeError::Generic {
@@ -849,6 +882,8 @@ impl Typechecker {
                         },
                         _ => panic!("Internal Error: Record with non- record attribute"),
                     }
+                } else if Self::already_reported(&e_ty) {
+                    Type::Unknown
                 } else {
                     return Err(TypeError::Generic {
                         msg: "Expression in Dot has to be Record Type!".to_string(),
@@ -994,13 +1029,17 @@ impl Typechecker {
             BinOp::And | BinOp::Or if e1_ty == Type::Bool && e2_ty == Type::Bool => Type::Bool,
             BinOp::Eq | BinOp::Neq if e1_ty == e2_ty => Type::Bool,
             _ => {
-                return Err(TypeError::Generic {
-                    msg: format!(
-                        "Binary Operation with invalid Type! e1 : {} e2 : {}",
-                        e1_ty, e2_ty
-                    ),
-                    span: e1.span.clone(),
-                });
+                if Self::already_reported(&e1_ty) || Self::already_reported(&e2_ty) {
+                    Type::Unknown
+                } else {
+                    return Err(TypeError::Generic {
+                        msg: format!(
+                            "Binary Operation with invalid Type! e1 : {} e2 : {}",
+                            e1_ty, e2_ty
+                        ),
+                        span: e1.span.clone(),
+                    });
+                }
             }
         };
         Ok(res_ty)
