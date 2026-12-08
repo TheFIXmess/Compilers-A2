@@ -1,0 +1,16 @@
+error: Initializer has wrong type. Found bool
+ --> two_independent_type_errors.eta:2:14
+  |
+2 |     x: int = true
+  |              ^^^^
+2 |     x: int = true
+  |     ------ expected because of this type
+error: Initializer has wrong type. Found int
+ --> two_independent_type_errors.eta:6:15
+  |
+6 |     y: bool = 3
+  |               ^
+6 |     y: bool = 3
+  |     ------- expected because of this type
+error: could not compile `two_independent_type_errors.eta` due to 2 previous errors
+Error: Typechecking failed

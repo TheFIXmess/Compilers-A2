@@ -1,0 +1,1 @@
+Error: Typechecking failed: Type Error at 2:14.  Initializer has wrong type. Found bool

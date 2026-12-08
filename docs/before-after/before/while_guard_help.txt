@@ -1,0 +1,1 @@
+Error: Typechecking failed: Type Error at 3:11.  Guard of While has to have Type bool. Found int

@@ -1,0 +1,7 @@
+error: Function block does not have void as its type!
+ --> missing_return.eta:1:1
+  |
+1 | f(): int {
+  | ^
+error: could not compile `missing_return.eta` due to 1 previous errors
+Error: Typechecking failed

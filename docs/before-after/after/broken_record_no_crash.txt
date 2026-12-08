@@ -1,0 +1,7 @@
+error: Duplicate member in Record P
+ --> broken_record_no_crash.eta:3:5
+  |
+3 |     x: int
+  |     ^^^^^^
+error: could not compile `broken_record_no_crash.eta` due to 1 previous errors
+Error: Typechecking failed
