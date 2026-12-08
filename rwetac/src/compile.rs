@@ -96,9 +96,10 @@ pub fn compile(
 
         //if the parser collected errors: print all of them and stop before resolving.
         if !parser.errors().is_empty() {
-            for d in parser.errors() {
+                        for d in parser.errors() {
                 eprint!("{}", d.render(&input, &file_name_ext, color));
             }
+            eprintln!("error: could not compile `{}` due to {} previous errors", file_name_ext, parser.errors().len());
             return Err(anyhow::anyhow!("Parsing failed"));
         }
 
@@ -128,14 +129,12 @@ pub fn compile(
     let _tcheck_span = span!(Level::INFO, "Typecheck").entered();
 
     let mut typechecker = Typechecker::new();
-    typechecker.typecheck(&ast).map_err(|e| {
-        match e {
-            crate::typecheck::TypeError::MismatchedTypes { msg, span, .. }
-            | crate::typecheck::TypeError::Generic { msg, span } => {
-                let d = Diagnostic::error(&msg, span);
-                eprint!("{}", d.render(&input, &file_name_ext, color));
-            }
+        typechecker.typecheck(&ast).map_err(|errors| {
+        //print every type error, then one closing line
+        for d in &errors {
+            eprint!("{}", d.render(&input, &file_name_ext, color));
         }
+        eprintln!("error: could not compile `{}` due to {} previous errors", file_name_ext, errors.len());
         anyhow::anyhow!("Typechecking failed")
     })?;
 
