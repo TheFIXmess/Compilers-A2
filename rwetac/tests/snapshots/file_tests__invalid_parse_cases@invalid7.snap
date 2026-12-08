@@ -2,4 +2,5 @@
 source: rwetac/tests/file_tests.rs
 expression: out
 ---
-Failure: Unexpected Token Return! Message: Primary Expression not possible!
+Failure: Invalid token in expression Return
+help: Check whether 'return' should be removed or replaced with a valid expression

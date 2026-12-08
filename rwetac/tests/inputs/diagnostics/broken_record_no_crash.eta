@@ -1,0 +1,8 @@
+record P {
+    x: int
+    x: int
+}
+
+main() {
+    p: P = P(1, 2)
+}

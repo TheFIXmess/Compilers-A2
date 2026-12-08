@@ -1,0 +1,5 @@
+main() {
+    x: int = 5
+    y: bool = true
+    y = x
+}

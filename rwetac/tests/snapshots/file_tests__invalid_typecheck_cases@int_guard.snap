@@ -3,3 +3,4 @@ source: rwetac/tests/file_tests.rs
 expression: out
 ---
 Failure: Guard of If has to have Type bool. Found int
+help: conditions must be `bool`; compare instead, e.g. `x != 0`

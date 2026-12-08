@@ -2,4 +2,5 @@
 source: rwetac/tests/file_tests.rs
 expression: out
 ---
-Failure: Unexpected Token Colon! Message: Primary Expression not possible!
+Failure: Invalid token in expression Colon
+help: Check whether ':' should be removed or replaced with a valid expression

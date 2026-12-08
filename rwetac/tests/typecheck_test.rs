@@ -56,10 +56,17 @@ fn arr_lit_wrong() {
 fn assign_wrong_type() {
     let out = common::typecheck_stmt("x, y = 1 + 3, 4, 5");
     assert_snapshot!(out, @r#"
-    Failure: Generic {
-        msg: "Amount of Lvalues and rhs value mismatch. Lvals: [E(Expression { kind: Var(\"x\"), span: 0..1 }), E(Expression { kind: Var(\"y\"), span: 3..4 })], RVals: [Expression { kind: Binary(Add, Expression { kind: Int(1), span: 7..8 }, Expression { kind: Int(3), span: 11..12 }), span: 7..12 }, Expression { kind: Int(4), span: 14..15 }, Expression { kind: Int(5), span: 17..18 }]",
-        span: 0..18,
-    }
+    Failure: Detailed(
+        Diagnostic {
+            severity: Error,
+            message: "Amount of Lvalues and rhs value mismatch. Lvals: [E(Expression { kind: Var(\"x\"), span: 0..1 }), E(Expression { kind: Var(\"y\"), span: 3..4 })], RVals: [Expression { kind: Binary(Add, Expression { kind: Int(1), span: 7..8 }, Expression { kind: Int(3), span: 11..12 }), span: 7..12 }, Expression { kind: Int(4), span: 14..15 }, Expression { kind: Int(5), span: 17..18 }]",
+            span: 0..18,
+            labels: [],
+            suggestion: Some(
+                "the left side has 2 targets but the right side has 3 values",
+            ),
+        },
+    )
     "#);
 }
 
@@ -67,10 +74,17 @@ fn assign_wrong_type() {
 fn assign_wrong_type2() {
     let out = common::typecheck_stmt("a[2] = 1, 2");
     assert_snapshot!(out, @r#"
-    Failure: Generic {
-        msg: "Amount of Lvalues and rhs value mismatch. Lvals: [E(Expression { kind: Subscript(Expression { kind: Var(\"a\"), span: 0..1 }, Expression { kind: Int(2), span: 2..3 }), span: 0..4 })], RVals: [Expression { kind: Int(1), span: 7..8 }, Expression { kind: Int(2), span: 10..11 }]",
-        span: 0..11,
-    }
+    Failure: Detailed(
+        Diagnostic {
+            severity: Error,
+            message: "Amount of Lvalues and rhs value mismatch. Lvals: [E(Expression { kind: Subscript(Expression { kind: Var(\"a\"), span: 0..1 }, Expression { kind: Int(2), span: 2..3 }), span: 0..4 })], RVals: [Expression { kind: Int(1), span: 7..8 }, Expression { kind: Int(2), span: 10..11 }]",
+            span: 0..11,
+            labels: [],
+            suggestion: Some(
+                "the left side has 1 target but the right side has 2 values",
+            ),
+        },
+    )
     "#);
 }
 
@@ -78,10 +92,17 @@ fn assign_wrong_type2() {
 fn assign_wrong_type3() {
     let out = common::typecheck_stmt("x = test(1,2)");
     assert_snapshot!(out, @r#"
-    Failure: Generic {
-        msg: "Amount of Lvalues and rhs value mismatch. Lvals: [E(Expression { kind: Var(\"x\"), span: 0..1 })], RVals: [Expression { kind: Call { name: \"test\", args: [Expression { kind: Int(1), span: 9..10 }, Expression { kind: Int(2), span: 11..12 }] }, span: 4..13 }]",
-        span: 0..13,
-    }
+    Failure: Detailed(
+        Diagnostic {
+            severity: Error,
+            message: "Amount of Lvalues and rhs value mismatch. Lvals: [E(Expression { kind: Var(\"x\"), span: 0..1 })], RVals: [Expression { kind: Call { name: \"test\", args: [Expression { kind: Int(1), span: 9..10 }, Expression { kind: Int(2), span: 11..12 }] }, span: 4..13 }]",
+            span: 0..13,
+            labels: [],
+            suggestion: Some(
+                "the left side has 1 target but the right side has 2 values",
+            ),
+        },
+    )
     "#);
 }
 
@@ -231,11 +252,17 @@ fn length_correct_type2() {
 fn if_guard_wrong_type() {
     let out = common::typecheck_stmt("if 2 {}");
     assert_snapshot!(out, @r#"
-    Failure: MismatchedTypes {
-        msg: "Guard of If has to have Type bool. Found int",
-        expected: Bool,
-        span: 3..4,
-    }
+    Failure: Detailed(
+        Diagnostic {
+            severity: Error,
+            message: "Guard of If has to have Type bool. Found int",
+            span: 3..4,
+            labels: [],
+            suggestion: Some(
+                "conditions must be `bool`; compare instead, e.g. `x != 0`",
+            ),
+        },
+    )
     "#);
 }
 
@@ -243,10 +270,16 @@ fn if_guard_wrong_type() {
 fn while_guard_wrong_type() {
     let out = common::typecheck_stmt("while 2 {}");
     assert_snapshot!(out, @r#"
-    Failure: MismatchedTypes {
-        msg: "Guard of While has to have Type bool. Found int",
-        expected: Bool,
-        span: 6..7,
-    }
+    Failure: Detailed(
+        Diagnostic {
+            severity: Error,
+            message: "Guard of While has to have Type bool. Found int",
+            span: 6..7,
+            labels: [],
+            suggestion: Some(
+                "conditions must be `bool`; compare instead, e.g. `x != 0`",
+            ),
+        },
+    )
     "#);
 }

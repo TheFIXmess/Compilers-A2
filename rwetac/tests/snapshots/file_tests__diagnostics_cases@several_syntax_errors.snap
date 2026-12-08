@@ -1,0 +1,15 @@
+---
+source: rwetac/tests/file_tests.rs
+expression: out
+---
+error: Should be type Equal
+ --> several_syntax_errors.eta:2:8
+  |
+2 |     x: = 5
+  |        ^
+error: Should be type Equal
+ --> several_syntax_errors.eta:3:8
+  |
+3 |     y: = true
+  |        ^
+error: could not compile `several_syntax_errors.eta` due to 2 previous errors

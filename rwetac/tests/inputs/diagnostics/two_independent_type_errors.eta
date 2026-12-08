@@ -1,0 +1,7 @@
+f() {
+    x: int = true
+}
+
+g() {
+    y: bool = 3
+}

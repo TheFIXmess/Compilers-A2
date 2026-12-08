@@ -2,4 +2,5 @@
 source: rwetac/tests/file_tests.rs
 expression: out
 ---
-Failure: Unexpected Token LParen! Message: A statement cannot start with this token. The line break above ended the previous statement. To continue that expression instead, move this token to the end of the previous line
+Failure: A statement cannot start with this token LParen
+help: If the line break above ended the previous statement, move '(' to the end of the previous line to continue the expression

@@ -1,0 +1,12 @@
+---
+source: rwetac/tests/file_tests.rs
+expression: out
+---
+error: One Return type does not match with the return statement. Found [Bool]. Expected [Int]
+ --> wrong_return_type.eta:2:5
+  |
+2 |     return true
+  |     ^^^^^^
+1 | f(): int {
+  | - function declared here
+error: could not compile `wrong_return_type.eta` due to 1 previous error

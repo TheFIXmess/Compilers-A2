@@ -12,7 +12,7 @@
 //! type. This tracks whether control flow can continue past a statement, which is
 //! needed to verify that all function branches return a value.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use tracing::{debug, instrument};
 
@@ -68,6 +68,10 @@ pub enum TypeError {
     },
     /// A general type error without a single expected type.
     Generic { msg: String, span: logos::Span },
+    /// A fully-built diagnostic, used where the error needs labels or
+    /// suggestions that [`MismatchedTypes`](Self::MismatchedTypes) and
+    /// [`Generic`](Self::Generic) cannot carry.
+    Detailed(Diagnostic),
 }
 
 impl std::fmt::Display for TypeError {
@@ -76,6 +80,7 @@ impl std::fmt::Display for TypeError {
             TypeError::MismatchedTypes { msg, .. } | TypeError::Generic { msg, .. } => {
                 write!(f, "{}", msg)
             }
+            TypeError::Detailed(d) => write!(f, "{}", d.message),
         }
     }
 }
@@ -90,6 +95,15 @@ impl TypeError {
         match self {
             TypeError::MismatchedTypes { msg, span, .. } => Diagnostic::error(msg, span.clone()),
             TypeError::Generic { msg, span } => Diagnostic::error(msg, span.clone()),
+            TypeError::Detailed(d) => {
+                // `Detailed` is always built through `Diagnostic::error`, so
+                // the severity is `Error`. Reconstruct so we can hand out an
+                // owned value without adding `Clone` to `Diagnostic`.
+                let mut diag = Diagnostic::error(&d.message, d.span.clone());
+                diag.labels = d.labels.clone();
+                diag.suggestion = d.suggestion.clone();
+                diag
+            }
         }
     }
 }
@@ -106,6 +120,17 @@ type TypeResult = Result<(), TypeError>;
 /// pre-registered.
 pub struct Typechecker {
     pub symtab: SymbolTable,
+    /// Errors found so far, in order. [`typecheck`](Self::typecheck) returns
+    /// them all at the end instead of stopping at the first one.
+    diagnostics: Vec<Diagnostic>,
+    /// Span of every declared name, keyed by its post-resolver unique name.
+    /// Lets a "declared here" label point back at the declaration when a
+    /// later use mismatches.
+    declared_at: HashMap<String, logos::Span>,
+    /// Span of the function currently being checked, so `return` can point
+    /// back at its declaration. `None` until the first function body; it is
+    /// not reset afterwards, which is fine because only bodies contain `return`.
+    current_fn_span: Option<logos::Span>,
 }
 
 impl Default for Typechecker {
@@ -127,36 +152,59 @@ impl Typechecker {
             ret_type: vec![Type::Int],
         };
         symtab.add_fun("length".to_string(), length_f_type, true);
-        Typechecker { symtab }
+        Typechecker {
+            symtab,
+            diagnostics: Vec::new(),
+            declared_at: HashMap::new(),
+            current_fn_span: None,
+        }
     }
 
-    /// Entry point: typechecks an entire program.
+    /// Records a type error and lets checking continue. This is the only
+    /// place errors are added to the list.
+    fn report(&mut self, err: TypeError) {
+        self.diagnostics.push(err.to_diagnostic());
+    }
+
+    /// Entry point: typechecks an entire program, in two phases.
     ///
-    /// First registers all top-level names, then checks each declaration body.
-    ///
-    /// On failure, returns **all** errors the checker found. IMPORTANT: For now it still
-    /// stops at the first error and wraps it in a one-element list; LATER: It will
-    /// fill the list with every independent error without changing this shape.
+    /// Phase 1 registers every top-level name (function signatures, record
+    /// layouts); phase 2 checks each declaration body. Errors are collected,
+    /// so one broken declaration doesn't hide the others. If phase 1 fails we
+    /// stop there: with an incomplete symbol table, phase 2 could crash or
+    /// report false errors.
     pub fn typecheck(&mut self, prog: &Program) -> Result<(), Vec<Diagnostic>> {
         for decl in &prog.decls {
-            self.add_top_level(decl)
-                .map_err(|e| vec![e.to_diagnostic()])?;
+            if let Err(e) = self.add_top_level(decl) {
+                self.report(e);
+            }
         }
         debug!(sym_tab = %self.symtab, "Top-Level SymbolTable");
+        if !self.diagnostics.is_empty() {
+            return Err(std::mem::take(&mut self.diagnostics));
+        }
         for decl in &prog.decls {
-            self.typecheck_declarations(decl)
-                .map_err(|e| vec![e.to_diagnostic()])?
+            if let Err(e) = self.typecheck_declarations(decl) {
+                self.report(e);
+            }
         }
         debug!(sym_tab = %self.symtab, "Final SymbolTable");
-        Ok(())
+        if self.diagnostics.is_empty() {
+            Ok(())
+        } else {
+            Err(std::mem::take(&mut self.diagnostics))
+        }
     }
 
     /// Registers a top-level declaration (function signature or record type)
     /// without checking its body.
     fn add_top_level(&mut self, decl: &Declaration) -> TypeResult {
         match decl {
-            Declaration::FunDecl(Function { name, f_type, .. }) => {
+            Declaration::FunDecl(Function {
+                name, f_type, span, ..
+            }) => {
                 self.symtab.add_fun(name.clone(), f_type.clone(), false);
+                self.declared_at.insert(name.clone(), span.clone());
                 Ok(())
             }
             Declaration::RecordDecl(rec) => self.typecheck_record(rec),
@@ -181,18 +229,26 @@ impl Typechecker {
                     });
                 }
                 self.symtab.add_global_var(name.clone(), var_type.clone());
+                self.declared_at.insert(name.clone(), span.clone());
                 match init
                     .as_ref()
-                    .map(|e| self.typecheck_expression(e))
+                    .map(|e| self.typecheck_expression(e).map(|t| (e, t)))
                     .transpose()?
                 {
-                    Some(t) => {
-                        if t != *var_type {
-                            return Err(TypeError::MismatchedTypes {
-                                msg: "Type of global and its initializer mismatch".to_string(),
-                                expected: var_type.clone(),
-                                span: span.clone(),
-                            });
+                    Some((e, t)) => {
+                        if t != *var_type
+                            && !Self::already_reported(&t)
+                            && !Self::already_reported(var_type)
+                        {
+                            // Same shape as the local case: caret on the value,
+                            // label on the declared type.
+                            return Err(TypeError::Detailed(
+                                Diagnostic::error(
+                                    "Type of global and its initializer mismatch",
+                                    e.span.clone(),
+                                )
+                                .with_label(span.clone(), "expected because of this type"),
+                            ));
                         }
                         Ok(())
                     }
@@ -214,6 +270,7 @@ impl Typechecker {
                 self.typecheck_arr_decl(vd)?;
                 self.symtab
                     .add_global_var(vd.name.clone(), vd.var_type.clone());
+                self.declared_at.insert(vd.name.clone(), vd.span.clone());
                 Ok(())
             }
             Declaration::FunDecl(function) => self.typecheck_fun(function),
@@ -288,6 +345,7 @@ impl Typechecker {
         // self.symtab.add_fun(rec.tag.clone(), fn_type, true);
 
         self.symtab.add_record(rec.tag.clone(), rec_entry);
+        self.declared_at.insert(rec.tag.clone(), rec.span.clone());
         Ok(())
     }
 
@@ -331,6 +389,7 @@ impl Typechecker {
             check_old(e)?
         };
 
+        self.current_fn_span = Some(fun.span.clone());
         self.symtab
             .add_fun(fun.name.clone(), fun.f_type.clone(), true);
         // Add parameters to Symbol Table and then check the body
@@ -344,8 +403,13 @@ impl Typechecker {
 
         // If functin has return type then the body has to have type void
         // otherwise just return it
+        let errors_before = self.diagnostics.len();
         let block_t = self.typecheck_block(&fun.body, &tuple_ret_t)?;
-        if !ret_t.is_empty() && block_t != StatementType::Void {
+        // A missing return can only be trusted if the body had no errors of its own.
+        if !ret_t.is_empty()
+            && block_t != StatementType::Void
+            && self.diagnostics.len() == errors_before
+        {
             return Err(TypeError::Generic {
                 msg: "Function block does not have void as its type!".to_string(),
                 span: fun.span.clone(),
@@ -396,6 +460,23 @@ impl Typechecker {
         }
     }
 
+    /// Returns `true` if `t` is [`Type::Unknown`] because an error was
+    /// already reported for the expression it came from.
+    ///
+    /// `Unknown` has two meanings in this checker: the professor's wildcard
+    /// (`_` in an l-value, `{}` for an empty array literal), and "an error
+    /// was already reported for this expression". This helper is for the
+    /// second meaning: when a check fails only because one side is `Unknown`
+    /// from an earlier error, reporting another error here would be a
+    /// follow-up, not a new diagnostic.
+    ///
+    /// The two meanings never meet: `{}` gives `Array { Unknown }`, not a bare
+    /// `Unknown`, and `_` only appears on the left of an assignment, so a bare
+    /// `Unknown` in an expression can only come from an error.
+    fn already_reported(t: &Type) -> bool {
+        matches!(t, Type::Unknown)
+    }
+
     /// Unifies two types, preferring the more specific one.
     ///
     /// When one side is [`Type::Unknown`] (e.g. from an empty array literal `{}`),
@@ -417,6 +498,12 @@ impl Typechecker {
         }
     }
 
+    /// Typechecks a block, reporting each failing statement and continuing.
+    ///
+    /// The block's [`StatementType`] is its last statement's. If that statement
+    /// failed, the block is `Unit`: an error says nothing about whether control
+    /// continues. The missing-`return` check this could trigger is skipped in
+    /// [`typecheck_fun`](Self::typecheck_fun).
     fn typecheck_block(&mut self, block: &Block, ret_t: &Type) -> Result<StatementType, TypeError> {
         if block.stmts.is_empty() {
             return Ok(StatementType::Unit);
@@ -424,17 +511,28 @@ impl Typechecker {
         let (last_stmt, preceding_stmts) = block.stmts.split_last().unwrap();
         // All except last have to have type unit
         for s in preceding_stmts {
-            let stmt_t = self.typecheck_statement(s, ret_t)?;
-            if stmt_t != StatementType::Unit {
-                return Err(TypeError::Generic {
-                    msg: "This statement always returns, so the statements after it are unreachable"
-                        .to_string(),
-                    span: s.span.clone(),
-                });
+            match self.typecheck_statement(s, ret_t) {
+                Ok(StatementType::Unit) => {}
+                Ok(StatementType::Void) => {
+                    self.report(TypeError::Generic {
+                        msg: "This statement always returns, so the statements after it are unreachable"
+                            .to_string(),
+                        span: s.span.clone(),
+                    });
+                }
+                Err(e) => {
+                    self.report(e);
+                }
             }
         }
         // Result of Block is result of last stmt
-        self.typecheck_statement(last_stmt, ret_t)
+        match self.typecheck_statement(last_stmt, ret_t) {
+            Ok(t) => Ok(t),
+            Err(e) => {
+                self.report(e);
+                Ok(StatementType::Unit)
+            }
+        }
     }
 
     /// Typechecks a statement, returning its [`StatementType`].
@@ -452,6 +550,7 @@ impl Typechecker {
             StatementKind::LocalDecl(vd) => {
                 self.symtab
                     .add_local_var(vd.name.clone(), vd.var_type.clone());
+                self.declared_at.insert(vd.name.clone(), vd.span.clone());
                 if vd.dims.is_empty() {
                     self.typecheck_scalar_decl(vd)
                 } else {
@@ -468,12 +567,17 @@ impl Typechecker {
                 else_br,
             } => {
                 let e_t = self.typecheck_expression(guard)?;
-                if e_t != Type::Bool {
-                    return Err(TypeError::MismatchedTypes {
-                        msg: format!("Guard of If has to have Type bool. Found {}", e_t),
-                        expected: Type::Bool,
-                        span: guard.span.clone(),
-                    });
+                if e_t != Type::Bool && !Self::already_reported(&e_t) {
+                    let mut diag = Diagnostic::error(
+                        &format!("Guard of If has to have Type bool. Found {}", e_t),
+                        guard.span.clone(),
+                    );
+                    if e_t == Type::Int {
+                        diag = diag.with_suggestion(
+                            "conditions must be `bool`; compare instead, e.g. `x != 0`",
+                        );
+                    }
+                    return Err(TypeError::Detailed(diag));
                 }
 
                 let then_t = self.typecheck_statement(then_br, ret_t)?;
@@ -489,12 +593,17 @@ impl Typechecker {
             }
             StatementKind::While { guard, body } => {
                 let e_t = self.typecheck_expression(guard)?;
-                if e_t != Type::Bool {
-                    return Err(TypeError::MismatchedTypes {
-                        msg: format!("Guard of While has to have Type bool. Found {}", e_t),
-                        expected: Type::Bool,
-                        span: guard.span.clone(),
-                    });
+                if e_t != Type::Bool && !Self::already_reported(&e_t) {
+                    let mut diag = Diagnostic::error(
+                        &format!("Guard of While has to have Type bool. Found {}", e_t),
+                        guard.span.clone(),
+                    );
+                    if e_t == Type::Int {
+                        diag = diag.with_suggestion(
+                            "conditions must be `bool`; compare instead, e.g. `x != 0`",
+                        );
+                    }
+                    return Err(TypeError::Detailed(diag));
                 }
                 self.typecheck_statement(body, ret_t)?;
                 Ok(StatementType::Unit)
@@ -543,14 +652,21 @@ impl Typechecker {
                         expected: ret_t.clone(),
                         span: span.clone(),
                     })
-                } else if elems1 != *ret_elems {
-                    Err(TypeError::Generic {
-                        msg: format!(
+                } else if elems1 != *ret_elems
+                    && !elems1.iter().any(Self::already_reported)
+                    && !ret_elems.iter().any(Self::already_reported)
+                {
+                    let mut diag = Diagnostic::error(
+                        &format!(
                             "One Return type does not match with the return statement. Found {:?}. Expected {:?}",
                             elems1, ret_elems
                         ),
-                        span: span.clone(),
-                    })
+                        span.clone(),
+                    );
+                    if let Some(fs) = self.current_fn_span.clone() {
+                        diag = diag.with_label(fs, "function declared here");
+                    }
+                    Err(TypeError::Detailed(diag))
                 } else {
                     Ok(StatementType::Void)
                 }
@@ -585,12 +701,17 @@ impl Typechecker {
                 } else {
                     e_ty.clone()
                 };
-                if e_ty_unfold != vd.var_type {
-                    return Err(TypeError::MismatchedTypes {
-                        msg: format!("Initializer has wrong type. Found {}", e_ty.clone()),
-                        expected: vd.var_type.clone(),
-                        span: e.span.clone(),
-                    });
+                if e_ty_unfold != vd.var_type
+                    && !Self::already_reported(&e_ty_unfold)
+                    && !Self::already_reported(&vd.var_type)
+                {
+                    return Err(TypeError::Detailed(
+                        Diagnostic::error(
+                            &format!("Initializer has wrong type. Found {}", e_ty.clone()),
+                            e.span.clone(),
+                        )
+                        .with_label(vd.span.clone(), "expected because of this type"),
+                    ));
                 }
                 Ok(StatementType::Unit)
             }
@@ -629,25 +750,62 @@ impl Typechecker {
             .collect::<Result<_, _>>()?;
         let rhs_t_unfolded = Self::unfold_tuple_types(rhs_t);
         if lhs_t.len() != rhs_t_unfolded.len() {
-            return Err(TypeError::Generic {
-                msg: format!(
-                    "Amount of Lvalues and rhs value mismatch. Lvals: {:?}, RVals: {:?}",
-                    lhs, rhs
-                ),
-                span: span.clone(),
-            });
+            let target_word = if lhs_t.len() == 1 {
+                "target"
+            } else {
+                "targets"
+            };
+            let value_word = if rhs_t_unfolded.len() == 1 {
+                "value"
+            } else {
+                "values"
+            };
+            return Err(TypeError::Detailed(
+                Diagnostic::error(
+                    &format!(
+                        "Amount of Lvalues and rhs value mismatch. Lvals: {:?}, RVals: {:?}",
+                        lhs, rhs
+                    ),
+                    span.clone(),
+                )
+                .with_suggestion(&format!(
+                    "the left side has {} {} but the right side has {} {}",
+                    lhs_t.len(),
+                    target_word,
+                    rhs_t_unfolded.len(),
+                    value_word
+                )),
+            ));
         }
-        if !lhs_t
+        if let Some((idx, (l_t, _))) = lhs_t
             .iter()
             .zip(rhs_t_unfolded.iter())
-            .all(|(l, r)| Self::eq_mod_unknown(l, r))
+            .enumerate()
+            .find(|(_, (l, r))| !Self::eq_mod_unknown(l, r))
         {
-            return Err(TypeError::Generic {
-                msg: format!(
-                    "Types of LHS and RHS are mismatched. LHS: {:?} RHS: {:?}",
-                    lhs_t, rhs_t_unfolded
+            let msg = format!(
+                "Types of LHS and RHS are mismatched. LHS: {:?} RHS: {:?}",
+                lhs_t, rhs_t_unfolded
+            );
+            // The resolver already replaced the variable's name with its
+            // unique one, so the label quotes the type, never the name.
+            let decl_span = match &lhs[idx] {
+                LVal::E(Expression {
+                    kind: ExpressionKind::Var(name),
+                    ..
+                }) => self.declared_at.get(name).cloned(),
+                LVal::V(vd) => Some(vd.span.clone()),
+                _ => None,
+            };
+            return Err(match decl_span {
+                Some(ds) => TypeError::Detailed(
+                    Diagnostic::error(&msg, span.clone())
+                        .with_label(ds, &format!("declared here as `{}`", l_t)),
                 ),
-                span: span.clone(),
+                None => TypeError::Generic {
+                    msg,
+                    span: span.clone(),
+                },
             });
         }
         Ok(StatementType::Unit)
@@ -696,7 +854,10 @@ impl Typechecker {
             .flatten()
             .map(|e| self.typecheck_expression(e))
             .collect::<Result<_, _>>()?;
-        if !dims_e.iter().all(|e_t| *e_t == Type::Int) {
+        if !dims_e
+            .iter()
+            .all(|e_t| *e_t == Type::Int || Self::already_reported(e_t))
+        {
             return Err(TypeError::Generic {
                 msg: format!("Non-Int value used as Index into Array!, Array {}", vd.name),
                 span: vd.span.clone(),
@@ -718,6 +879,7 @@ impl Typechecker {
                     t if t == vd.var_type => (),
                     // Happens when array is returned by function call
                     Type::Tuple { elems } if elems[0] == vd.var_type => (),
+                    t if Self::already_reported(&t) => (),
                     t => {
                         return Err(TypeError::MismatchedTypes {
                             msg: format!("Initializer has wrong type for the array. Found {}", t),
@@ -748,6 +910,7 @@ impl Typechecker {
                 // add to symbol table
                 self.symtab
                     .add_local_var(vd.name.clone(), vd.var_type.clone());
+                self.declared_at.insert(vd.name.clone(), vd.span.clone());
                 Ok(vd.var_type.clone())
             }
         }
@@ -771,7 +934,22 @@ impl Typechecker {
                         elem_type: Box::new(Type::Unknown),
                     }, // {} case
                     [x, rest @ ..] => {
-                        if !rest.iter().all(|e_t| *x == *e_t) {
+                        // Anchor on the first element that isn't a cascade from an
+                        // earlier error. If `x` is already an error, a later concrete
+                        // element becomes the anchor; if every element is an error, the
+                        // literal gets `Array { Unknown }` and no further error is reported,
+                        // matching the `{}` case.
+                        let anchor = if !Self::already_reported(x) {
+                            x
+                        } else {
+                            rest.iter()
+                                .find(|t| !Self::already_reported(t))
+                                .unwrap_or(x)
+                        };
+                        if !rest
+                            .iter()
+                            .all(|e_t| Self::already_reported(e_t) || e_t == anchor)
+                        {
                             return Err(TypeError::Generic {
                                 msg: format!(
                                     "Not all elements in array literal have same type. Types: {:?}",
@@ -781,14 +959,14 @@ impl Typechecker {
                             });
                         }
                         Type::Array {
-                            elem_type: Box::new(x.clone()),
+                            elem_type: Box::new(anchor.clone()),
                         }
                     }
                 }
             }
             ExpressionKind::Unary(UnaryOp::Neg, e) => {
                 let e_ty = self.typecheck_expression(e)?;
-                if e_ty != Type::Int {
+                if e_ty != Type::Int && !Self::already_reported(&e_ty) {
                     return Err(TypeError::MismatchedTypes {
                         msg: format!("Expression has wrong type in Unary. Found {}", e_ty),
                         expected: Type::Int,
@@ -799,7 +977,7 @@ impl Typechecker {
             }
             ExpressionKind::Unary(UnaryOp::Not, e) => {
                 let e_ty = self.typecheck_expression(e)?;
-                if e_ty != Type::Bool {
+                if e_ty != Type::Bool && !Self::already_reported(&e_ty) {
                     return Err(TypeError::MismatchedTypes {
                         msg: format!("Expression has wrong type in Unary. Found {}", e_ty),
                         expected: Type::Bool,
@@ -816,6 +994,9 @@ impl Typechecker {
                 let arr_t = self.typecheck_expression(e1)?;
                 let idx_t = self.typecheck_expression(e2)?;
                 match (&arr_t, &idx_t) {
+                    _ if Self::already_reported(&arr_t) || Self::already_reported(&idx_t) => {
+                        Type::Unknown
+                    }
                     (Type::Array { elem_type }, Type::Int) => *elem_type.clone(),
                     (_, Type::Int) => {
                         return Err(TypeError::Generic {
@@ -849,6 +1030,8 @@ impl Typechecker {
                         },
                         _ => panic!("Internal Error: Record with non- record attribute"),
                     }
+                } else if Self::already_reported(&e_ty) {
+                    Type::Unknown
                 } else {
                     return Err(TypeError::Generic {
                         msg: "Expression in Dot has to be Record Type!".to_string(),
@@ -896,7 +1079,7 @@ impl Typechecker {
             .iter()
             .map(|arg| self.typecheck_expression(arg))
             .collect::<Result<_, _>>()?;
-        let (param_t, ret_t) = match self.symtab.get(name) {
+        let (param_t, ret_t, kind_label) = match self.symtab.get(name) {
             Entry {
                 t:
                     Type::FunType {
@@ -904,7 +1087,7 @@ impl Typechecker {
                         ret_type,
                     },
                 attr: Attr::Fun { .. },
-            } => (param_types, ret_type),
+            } => (param_types, ret_type, "function"),
             // Record Constructor!
             Entry {
                 t,
@@ -915,7 +1098,7 @@ impl Typechecker {
                     param_types.push(mem_entry.member_t.clone());
                 }
                 // meh that clone is annoying
-                (&param_types.clone(), &vec![t.clone()])
+                (&param_types.clone(), &vec![t.clone()], "record")
             }
 
             Entry {
@@ -925,13 +1108,17 @@ impl Typechecker {
             _ => panic!("Function has non-function Type!"),
         };
         if param_t.len() != args.len() {
-            return Err(TypeError::Generic {
-                msg: format!(
+            let mut diag = Diagnostic::error(
+                &format!(
                     "Number of arguments provided does not fit with function type.\n Function {} Param Type : {:?} and Arguments {:?}",
                     name, param_t, args
                 ),
-                span: span.clone(),
-            });
+                span.clone(),
+            );
+            if let Some(ds) = self.declared_at.get(name).cloned() {
+                diag = diag.with_label(ds, &format!("{} declared here", kind_label));
+            }
+            return Err(TypeError::Detailed(diag));
         }
         // This does not work. it is an array inside but eq mod unknown is not recursive
         if !param_t
@@ -939,13 +1126,17 @@ impl Typechecker {
             .zip(args_t)
             .all(|(t1, t2)| Self::eq_mod_unknown(t1, &t2))
         {
-            return Err(TypeError::Generic {
-                msg: format!(
+            let mut diag = Diagnostic::error(
+                &format!(
                     "Some arguments do not have the the correct type.\n Function {}",
                     name
                 ),
-                span: span.clone(),
-            });
+                span.clone(),
+            );
+            if let Some(ds) = self.declared_at.get(name).cloned() {
+                diag = diag.with_label(ds, &format!("{} declared here", kind_label));
+            }
+            return Err(TypeError::Detailed(diag));
         }
         match ret_t.len() {
             0 => Ok(Type::Tuple { elems: vec![] }), // Used for procedures!
@@ -994,13 +1185,17 @@ impl Typechecker {
             BinOp::And | BinOp::Or if e1_ty == Type::Bool && e2_ty == Type::Bool => Type::Bool,
             BinOp::Eq | BinOp::Neq if e1_ty == e2_ty => Type::Bool,
             _ => {
-                return Err(TypeError::Generic {
-                    msg: format!(
-                        "Binary Operation with invalid Type! e1 : {} e2 : {}",
-                        e1_ty, e2_ty
-                    ),
-                    span: e1.span.clone(),
-                });
+                if Self::already_reported(&e1_ty) || Self::already_reported(&e2_ty) {
+                    Type::Unknown
+                } else {
+                    return Err(TypeError::Generic {
+                        msg: format!(
+                            "Binary Operation with invalid Type! e1 : {} e2 : {}",
+                            e1_ty, e2_ty
+                        ),
+                        span: e1.span.clone(),
+                    });
+                }
             }
         };
         Ok(res_ty)

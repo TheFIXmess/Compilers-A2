@@ -1,0 +1,11 @@
+---
+source: rwetac/tests/file_tests.rs
+expression: out
+---
+error: Guard of If has to have Type bool. Found int
+ --> int_guard_help.eta:3:8
+  |
+3 |     if x {
+  |        ^
+  = help: conditions must be `bool`; compare instead, e.g. `x != 0`
+error: could not compile `int_guard_help.eta` due to 1 previous error

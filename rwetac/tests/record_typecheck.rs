@@ -41,10 +41,15 @@ fn record_not_mem2() {
 fn record_wrong_init() {
     let out = common::typecheck_stmt("p : Point = Point()");
     assert_snapshot!(out, @r#"
-    Failure: Generic {
-        msg: "Number of arguments provided does not fit with function type.\n Function Point Param Type : [Int, Int] and Arguments []",
-        span: 12..19,
-    }
+    Failure: Detailed(
+        Diagnostic {
+            severity: Error,
+            message: "Number of arguments provided does not fit with function type.\n Function Point Param Type : [Int, Int] and Arguments []",
+            span: 12..19,
+            labels: [],
+            suggestion: None,
+        },
+    )
     "#);
 }
 #[test]

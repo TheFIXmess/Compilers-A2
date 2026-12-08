@@ -2,4 +2,4 @@
 source: rwetac/tests/file_tests.rs
 expression: out
 ---
-Failure: Unexpected Token RBrace! Message: Expected Equal
+Failure: Unexpected token RBrace. Expected Equal
