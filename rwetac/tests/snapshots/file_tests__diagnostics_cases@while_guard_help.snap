@@ -1,0 +1,11 @@
+---
+source: rwetac/tests/file_tests.rs
+expression: out
+---
+error: Guard of While has to have Type bool. Found int
+ --> while_guard_help.eta:3:11
+  |
+3 |     while x {
+  |           ^
+  = help: conditions must be `bool`; compare instead, e.g. `x != 0`
+error: could not compile `while_guard_help.eta` due to 1 previous error

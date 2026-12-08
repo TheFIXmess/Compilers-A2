@@ -1,0 +1,7 @@
+f(x: int): int {
+    return x
+}
+
+main() {
+    f(true)
+}

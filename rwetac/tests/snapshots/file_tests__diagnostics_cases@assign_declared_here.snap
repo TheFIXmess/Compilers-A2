@@ -1,0 +1,12 @@
+---
+source: rwetac/tests/file_tests.rs
+expression: out
+---
+error: Types of LHS and RHS are mismatched. LHS: [Bool] RHS: [Int]
+ --> assign_declared_here.eta:4:5
+  |
+4 |     y = x
+  |     ^^^^^
+3 |     y: bool = true
+  |     ------- declared here as `bool`
+error: could not compile `assign_declared_here.eta` due to 1 previous error
