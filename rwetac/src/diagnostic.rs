@@ -12,7 +12,7 @@ pub struct Diagnostic { // error report box
     pub message: String, // message: the main text, type String
     pub span:  Span, // span: where the error is in the code, type Span
     pub labels: Vec<(Span, String)>, // labels: extra notes, type Vec<(Span, String)>
-    pub suggestions: Option<String>, // suggestion: an optional "help" text, type Option<String>
+    pub suggestion: Option<String>, // suggestion: an optional "help" text, type Option<String>
 }
 
 impl Diagnostic {
@@ -23,7 +23,7 @@ impl Diagnostic {
             message: message.to_string(),
             span: span, 
             labels: Vec::new(),
-            suggestions: None,
+            suggestion: None,
         }
     }
 
@@ -33,7 +33,7 @@ impl Diagnostic {
             message: message.to_string(),
             span: span,
             labels: Vec::new(),
-            suggestions: None,
+            suggestion: None,
         }
     }
 
@@ -45,19 +45,23 @@ impl Diagnostic {
     }
 
     pub fn with_suggestion(mut self, text: &str) -> Diagnostic {
-        self.suggestions = Some(text.to_string());
+        self.suggestion = Some(text.to_string());
         self
     }
 
     //Formats the report to nice text. Changes color of "error" to red.
     pub fn render(&self, source: &str, filename: &str, color: bool) -> String {
         let mut out = String::new();
-        let kind = match self.severity {
+                let kind = match self.severity {
             Severity::Error => "error",
             Severity::Warning => "warning",
         };
-                let kind = if color {
-            format!("\x1b[1;31m{}\x1b[0m", kind)  // bold red on, word, reset
+            let kind = if color {
+            let code = match self.severity {
+                Severity::Error => "\x1b[1;31m",   // bold red
+                Severity::Warning => "\x1b[1;33m", // bold yellow
+            };
+            format!("{}{}\x1b[0m", code, kind) // colour on, word, reset
         } else {
             kind.to_string()
         };
@@ -69,17 +73,19 @@ impl Diagnostic {
         let pad = " ".repeat(line.to_string().len());
         out.push_str(&format!("{} |\n", pad));
         out.push_str(&format!("{} | {}\n", line, line_text));
-        let width = (self.span.end - self.span.start).max(1);
+        let room = line_text.len().saturating_sub(col - 1); // characters left on the line after the error starts
+        let width = (self.span.end - self.span.start).min(room).max(1);
         out.push_str(&format!("{} | {}{}\n", pad, " ".repeat(col-1), "^".repeat(width)));
                 for (label_span, label_text) in &self.labels {
             let (l_line, l_col) = line_column(source, label_span.start);
             let l_text = source.lines().nth(l_line - 1).unwrap_or("");
-            let l_width = (label_span.end - label_span.start).max(1);
+            let l_room = l_text.len().saturating_sub(l_col - 1);
+            let l_width = (label_span.end - label_span.start).min(l_room).max(1);
         out.push_str(&format!("{} | {}\n", l_line, l_text));
         out.push_str(&format!("{} | {}{} {}\n", pad, " ".repeat(l_col-1), "-".repeat(l_width), label_text));
         }
 
-        if let Some(help) = &self.suggestions {
+        if let Some(help) = &self.suggestion {
             out.push_str(&format!("{} = help: {}\n", pad, help));
         }
         out
