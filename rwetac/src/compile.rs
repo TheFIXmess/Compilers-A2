@@ -88,9 +88,9 @@ pub fn compile(
     let mut ast = {
         let _parse_span = span!(Level::INFO, "Parsing").entered();
         let mut parser = parser::Parser::new(lexer);
+        //when parsing fails: builds error report, print nicely and stop.
         parser.parse().map_err(|e| {
-            let d = Diagnostic::error(&e.to_string(), e.span().clone());
-            eprint!("{}", d.render(&input, &file_name_ext, color));
+            eprint!("{}", e.render(&input, &file_name_ext, color));
             
             anyhow::anyhow!("Parsing failed")
         })?
