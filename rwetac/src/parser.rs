@@ -65,14 +65,13 @@ type PResult<T> = Result<T, Diagnostic>;
 /// The lexer turns newlines into semicolons, so a [`Token::Semicolon`] found
 /// where something else was expected nearly always means a line was broken in
 /// the wrong place rather than that the user typed a `;`.
-fn asi_hint(found: &Token) -> &'static str {
+fn asi_hint(found: &Token) -> Option<&'static str >{
     match found {
-        Token::Semicolon => {
-            ". Note the line break here was turned into a statement separator, so this `;` is \
-             not in the source. If this line was meant to continue the previous one, end the \
-             previous line with the operator or comma"
-        }
-        _ => "",
+        Token::Semicolon => Some(
+            "if this semicolon was inserted automatically after a line break, \
+             end the previous line with the operator or comma to continue the expression"
+        ),
+        _ => None,
     }
 }
 
@@ -175,6 +174,51 @@ impl<'a> Parser<'a> {
         }
     }
 
+    //get the actual symbol of the token for the suggestions
+    fn token_symbol(token: &Token) -> String {
+        match token {
+            Token::Plus => "+".to_string(),
+            Token::Minus => "-".to_string(),
+            Token::Bang => "!".to_string(),
+            Token::Dot => ".".to_string(),
+            Token::Asterisk => "*".to_string(),
+            Token::Div => "/".to_string(),
+            Token::Mod => "%".to_string(),
+            Token::LessThan => "<".to_string(),
+            Token::LessEqual => "<=".to_string(),
+            Token::GreaterThan => ">".to_string(),
+            Token::GreaterEqual => ">=".to_string(),
+            Token::DoubleEquals => "==".to_string(),
+            Token::NotEquals => "!=".to_string(),
+            Token::And => "&".to_string(),
+            Token::Bar => "|".to_string(),
+            Token::Equal => "=".to_string(),
+            Token::LParen => "(".to_string(),
+            Token::RParen => ")".to_string(),
+            Token::LBrace => "{".to_string(),
+            Token::RBrace => "}".to_string(),
+            Token::LBrack => "[".to_string(),
+            Token::RBrack => "]".to_string(),
+            Token::Semicolon => ";".to_string(),
+            Token::Comma => ",".to_string(),
+            Token::Colon => ":".to_string(),
+            Token::Return => "return".to_string(),
+            Token::Record => "record".to_string(),
+            Token::If => "if".to_string(),
+            Token::Else => "else".to_string(),
+            Token::While => "while".to_string(),
+            Token::TInt => "int".to_string(),
+            Token::TBool => "bool".to_string(),
+            Token::True => "true".to_string(),
+            Token::False => "false".to_string(),
+            Token::Var(name) => name.clone(),
+            Token::Int(value) => value.to_string(),
+            Token::StringLiteral(value) => format!("{:?}", value),
+            Token::Newline => "line break".to_string(),
+            Token::Eof => "end of file".to_string(),
+        }
+    }
+
     ///To get to a "stable" point (;)
     fn synchronize_block(&mut self) {
         loop {
@@ -260,7 +304,14 @@ impl<'a> Parser<'a> {
             | Token::Else | Token::Record)
         {
             let error_msg = format!("Unexpected token {:?}", tok);
-            self.errors.push(Diagnostic::error(&error_msg, span));
+
+            //suggest to remove the unexpected token
+            let suggestion = format!("Remove the unexpected '{}'", Self::token_symbol(&tok));
+
+            self.errors.push(
+                Diagnostic::error(&error_msg, span)
+                    .with_suggestion(&suggestion)
+            );
 
             //consume the wrong token
             self.consume();
@@ -278,7 +329,19 @@ impl<'a> Parser<'a> {
             //the missing token doesnt exist so his span has length 0
             let missing_span = span.start..span.start;
 
-            self.errors.push(Diagnostic::error(&error_msg, missing_span.clone()));
+            //suggest to insert the missing token
+            let mut suggestion = format!("Insert '{}' here", Self::token_symbol(&kind));
+
+            //add the asi suggestion if available
+            if let Some(hint) = asi_hint(&tok) {
+                suggestion.push_str(". Alternatively, ");
+                suggestion.push_str(hint);
+            }
+
+            self.errors.push(
+                Diagnostic::error(&error_msg, missing_span.clone())
+                    .with_suggestion(&suggestion)
+            );
 
             //return the span without consuming the current token
             return Ok(missing_span);
@@ -286,7 +349,14 @@ impl<'a> Parser<'a> {
 
         //if we couldnt recover from the error return it
         let error_msg = format!("Unexpected token {:?}. Expected {:?}", tok, kind);
-        Err(Diagnostic::error(&error_msg, span))
+        let mut error = Diagnostic::error(&error_msg, span);
+
+        //add the asi suggestion if available
+        if let Some(suggestion) = asi_hint(&tok) {
+            error = error.with_suggestion(suggestion);
+        }
+
+        Err(error)
     }
 
     /// Similar to [`Self::expect`] just specialized for identifiers.
@@ -303,8 +373,15 @@ impl<'a> Parser<'a> {
         match tok {
             Token::Var(id) => Ok((id, span)),
             _ => {
-                let error_msg = format!("Expected Identifer {:?}{}", tok, asi_hint(&tok));
-                Err(Diagnostic::error(&error_msg, span))
+                let error_msg = format!("Expected identifier {:?}", tok);
+                let mut error = Diagnostic::error(&error_msg, span);
+
+                //add the asi suggestion if available
+                if let Some(suggestion) = asi_hint(&tok) {
+                    error = error.with_suggestion(suggestion);
+                }
+
+                Err(error)
             }
         }
     }
@@ -665,20 +742,25 @@ impl<'a> Parser<'a> {
                 })
             }
             _ => {
-                // `.`, `(`, `[` and the binary operators can only continue an
-                // expression, so seeing one here means the previous line was
-                // ended by an inserted semicolon.
+                //check if the token could continue the previous expression
                 let tok = self.peek().clone();
                 let continues_expr = self.peek_binop().is_some()
                     || matches!(tok, Token::Dot | Token::LParen | Token::LBrack);
-                let msg = if continues_expr {
-                    &format!("A statement cannot start with this token {:?}. The line break above ended the \
-                     previous statement. To continue that expression instead, move this token \
-                     to the end of the previous line", tok)
+
+                if continues_expr {
+                    let error_msg = format!("A statement cannot start with this token {:?}", tok);
+
+                    let suggestion = format!(
+                        "If the line break above ended the previous statement, move '{}' to the end of the previous line to continue the expression",
+                        Self::token_symbol(&tok)
+                    );
+
+                    Err(Diagnostic::error(&error_msg, self.peek_span())
+                        .with_suggestion(&suggestion))
                 } else {
-                    &format!("Unexpected Token {:?}", tok)
-                };
-                Err(Diagnostic::error(msg, self.peek_span()))
+                    let error_msg = format!("Unexpected token {:?}", tok);
+                    Err(Diagnostic::error(&error_msg, self.peek_span()))
+                }
             }
         }
     }
@@ -1017,10 +1099,13 @@ impl<'a> Parser<'a> {
             let missing_span = span.start..span.start;
 
             //save the error
-            self.errors.push(Diagnostic::error(
-                "Missing expression",
-                missing_span.clone(),
-            ));
+            self.errors.push(
+                Diagnostic::error(
+                    "Missing expression",
+                    missing_span.clone(),
+                )
+                    .with_suggestion("Insert an expression here")
+            );
 
             //return an error expression without consuming the token
             return Ok(Expression {
@@ -1048,10 +1133,19 @@ impl<'a> Parser<'a> {
             tok => {
                 //save the error caused by the invalid token
                 let error_msg = format!("Invalid token in expression {:?}", tok);
-                self.errors.push(Diagnostic::error(
-                    &error_msg,
-                    span_tok.clone(),
-                ));
+
+                let suggestion = format!(
+                    "Check whether '{}' should be removed or replaced with a valid expression",
+                    Self::token_symbol(&tok)
+                );
+
+                self.errors.push(
+                    Diagnostic::error(
+                        &error_msg,
+                        span_tok.clone(),
+                    )
+                        .with_suggestion(&suggestion)
+                );
 
                 //replace the invalid token with an error expression
                 (ExpressionKind::Error, span_tok)
