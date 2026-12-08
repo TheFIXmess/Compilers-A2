@@ -1,9 +1,9 @@
-error: Should be type Equal
+error: Unexpected token Equal. Expected a type
  --> several_syntax_errors.eta:2:8
   |
 2 |     x: = 5
   |        ^
-error: Should be type Equal
+error: Unexpected token Equal. Expected a type
  --> several_syntax_errors.eta:3:8
   |
 3 |     y: = true
