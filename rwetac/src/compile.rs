@@ -89,11 +89,20 @@ pub fn compile(
         let _parse_span = span!(Level::INFO, "Parsing").entered();
         let mut parser = parser::Parser::new(lexer);
         //when parsing fails: builds error report, print nicely and stop.
-        parser.parse().map_err(|e| {
+        let program = parser.parse().map_err(|e| {
             eprint!("{}", e.render(&input, &file_name_ext, color));
-            
             anyhow::anyhow!("Parsing failed")
-        })?
+        })?;
+
+        //if the parser collected errors: print all of them and stop before resolving.
+        if !parser.errors().is_empty() {
+            for d in parser.errors() {
+                eprint!("{}", d.render(&input, &file_name_ext, color));
+            }
+            return Err(anyhow::anyhow!("Parsing failed"));
+        }
+
+        program
     };
     if stage == Stage::Parse {
         println!("{:?}", ast);
