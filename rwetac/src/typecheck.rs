@@ -801,7 +801,22 @@ impl Typechecker {
                         elem_type: Box::new(Type::Unknown),
                     }, // {} case
                     [x, rest @ ..] => {
-                        if !rest.iter().all(|e_t| *x == *e_t) {
+                        // Anchor on the first element that isn't a cascade from an
+                        // earlier error. If `x` is already an error, a later concrete
+                        // element becomes the anchor; if every element is an error, the
+                        // literal gets `Array { Unknown }` and no further error is reported,
+                        // matching the `{}` case.
+                        let anchor = if !Self::already_reported(x) {
+                            x
+                        } else {
+                            rest.iter()
+                                .find(|t| !Self::already_reported(t))
+                                .unwrap_or(x)
+                        };
+                        if !rest
+                            .iter()
+                            .all(|e_t| Self::already_reported(e_t) || e_t == anchor)
+                        {
                             return Err(TypeError::Generic {
                                 msg: format!(
                                     "Not all elements in array literal have same type. Types: {:?}",
@@ -811,7 +826,7 @@ impl Typechecker {
                             });
                         }
                         Type::Array {
-                            elem_type: Box::new(x.clone()),
+                            elem_type: Box::new(anchor.clone()),
                         }
                     }
                 }
