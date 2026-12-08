@@ -560,7 +560,7 @@ impl<'a> Parser<'a> {
             Token::Var(name) => Type::Record(name),
             _ => {
                 return Err(Diagnostic::error(
-                    &format!("Should be type {:?}", t),
+                    &format!("Unexpected token {:?}. Expected a type", t),
                     span,
                 ));
             }
