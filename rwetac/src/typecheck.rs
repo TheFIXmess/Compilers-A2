@@ -106,6 +106,9 @@ type TypeResult = Result<(), TypeError>;
 /// pre-registered.
 pub struct Typechecker {
     pub symtab: SymbolTable,
+    /// Errors found so far, in order. [`typecheck`](Self::typecheck) returns
+    /// them all at the end instead of stopping at the first one.
+    diagnostics: Vec<Diagnostic>,
 }
 
 impl Default for Typechecker {
@@ -127,28 +130,46 @@ impl Typechecker {
             ret_type: vec![Type::Int],
         };
         symtab.add_fun("length".to_string(), length_f_type, true);
-        Typechecker { symtab }
+        Typechecker {
+            symtab,
+            diagnostics: Vec::new(),
+        }
     }
 
-    /// Entry point: typechecks an entire program.
+    /// Records a type error and lets checking continue. This is the only
+    /// place errors are added to the list.
+    fn report(&mut self, err: TypeError) {
+        self.diagnostics.push(err.to_diagnostic());
+    }
+
+    /// Entry point: typechecks an entire program, in two phases.
     ///
-    /// First registers all top-level names, then checks each declaration body.
-    ///
-    /// On failure, returns **all** errors the checker found. IMPORTANT: For now it still
-    /// stops at the first error and wraps it in a one-element list; LATER: It will
-    /// fill the list with every independent error without changing this shape.
+    /// Phase 1 registers every top-level name (function signatures, record
+    /// layouts); phase 2 checks each declaration body. Errors are collected,
+    /// so one broken declaration doesn't hide the others. If phase 1 fails we
+    /// stop there: with an incomplete symbol table, phase 2 could crash or
+    /// report false errors.
     pub fn typecheck(&mut self, prog: &Program) -> Result<(), Vec<Diagnostic>> {
         for decl in &prog.decls {
-            self.add_top_level(decl)
-                .map_err(|e| vec![e.to_diagnostic()])?;
+            if let Err(e) = self.add_top_level(decl) {
+                self.report(e);
+            }
         }
         debug!(sym_tab = %self.symtab, "Top-Level SymbolTable");
+        if !self.diagnostics.is_empty() {
+            return Err(std::mem::take(&mut self.diagnostics));
+        }
         for decl in &prog.decls {
-            self.typecheck_declarations(decl)
-                .map_err(|e| vec![e.to_diagnostic()])?
+            if let Err(e) = self.typecheck_declarations(decl) {
+                self.report(e);
+            }
         }
         debug!(sym_tab = %self.symtab, "Final SymbolTable");
-        Ok(())
+        if self.diagnostics.is_empty() {
+            Ok(())
+        } else {
+            Err(std::mem::take(&mut self.diagnostics))
+        }
     }
 
     /// Registers a top-level declaration (function signature or record type)
@@ -347,8 +368,13 @@ impl Typechecker {
 
         // If functin has return type then the body has to have type void
         // otherwise just return it
+        let errors_before = self.diagnostics.len();
         let block_t = self.typecheck_block(&fun.body, &tuple_ret_t)?;
-        if !ret_t.is_empty() && block_t != StatementType::Void {
+        // A missing return can only be trusted if the body had no errors of its own.
+        if !ret_t.is_empty()
+            && block_t != StatementType::Void
+            && self.diagnostics.len() == errors_before
+        {
             return Err(TypeError::Generic {
                 msg: "Function block does not have void as its type!".to_string(),
                 span: fun.span.clone(),
@@ -437,6 +463,12 @@ impl Typechecker {
         }
     }
 
+    /// Typechecks a block, reporting each failing statement and continuing.
+    ///
+    /// The block's [`StatementType`] is its last statement's. If that statement
+    /// failed, the block is `Unit`: an error says nothing about whether control
+    /// continues. The missing-`return` check this could trigger is skipped in
+    /// [`typecheck_fun`](Self::typecheck_fun).
     fn typecheck_block(&mut self, block: &Block, ret_t: &Type) -> Result<StatementType, TypeError> {
         if block.stmts.is_empty() {
             return Ok(StatementType::Unit);
@@ -444,17 +476,28 @@ impl Typechecker {
         let (last_stmt, preceding_stmts) = block.stmts.split_last().unwrap();
         // All except last have to have type unit
         for s in preceding_stmts {
-            let stmt_t = self.typecheck_statement(s, ret_t)?;
-            if stmt_t != StatementType::Unit {
-                return Err(TypeError::Generic {
-                    msg: "This statement always returns, so the statements after it are unreachable"
-                        .to_string(),
-                    span: s.span.clone(),
-                });
+            match self.typecheck_statement(s, ret_t) {
+                Ok(StatementType::Unit) => {}
+                Ok(StatementType::Void) => {
+                    self.report(TypeError::Generic {
+                        msg: "This statement always returns, so the statements after it are unreachable"
+                            .to_string(),
+                        span: s.span.clone(),
+                    });
+                }
+                Err(e) => {
+                    self.report(e);
+                }
             }
         }
         // Result of Block is result of last stmt
-        self.typecheck_statement(last_stmt, ret_t)
+        match self.typecheck_statement(last_stmt, ret_t) {
+            Ok(t) => Ok(t),
+            Err(e) => {
+                self.report(e);
+                Ok(StatementType::Unit)
+            }
+        }
     }
 
     /// Typechecks a statement, returning its [`StatementType`].
