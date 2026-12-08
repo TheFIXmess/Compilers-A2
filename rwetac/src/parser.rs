@@ -319,6 +319,11 @@ impl<'a> Parser<'a> {
         //result
     }
 
+    //get errors for complile.rs
+    pub fn errors(&self) -> &Vec<Diagnostic> {
+        &self.errors
+    }
+
     pub fn parse_program(&mut self) -> PResult<Program> {
         let mut decls = Vec::new();
 
